@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
     <link rel="icon" href="data:," />
-    <title>送给 07 的圣诞树</title>
+    <title>圣诞树</title>
     <style>
       :root {
         --ink: #f4ecd8;
@@ -13,6 +13,7 @@
         --gold: #f2c14e;
       }
       * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
       html, body { height: 100%; }
       body {
         margin: 0;
@@ -118,10 +119,10 @@
     <div class="vignette"></div>
 
     <div class="greeting">
-      <p class="to">送给 · <span id="gTo">07</span></p>
-      <h1><span id="gName">07</span>，圣诞快乐</h1>
+      <p class="to" id="gToLine" hidden>送给 · <span id="gTo"></span></p>
+      <h1 id="gTitle" hidden><span id="gName"></span>，圣诞快乐</h1>
       <p class="msg" id="gMsg">圣诞快乐，新年快乐。</p>
-      <p class="from" id="gFrom">—— Ln</p>
+      <p class="from" id="gFrom" hidden></p>
     </div>
 
     <p id="musicState" aria-live="polite">♪ 铃儿响叮当 · 播放中</p>
@@ -145,7 +146,8 @@
         });
 
         /* ============ URL 参数定制：?to=收礼人&msg=祝福语&from=署名&anon=1 ============
-           不带参数时就是现在给 07 的这版；anon 存在且不为 0/false 时不显示署名。
+           不带参数时收礼人、署名都留空、不显示，只留通用祝福；
+           带参数时按参数显示，anon 存在且不为 0/false 时不显示署名。
            一律用 textContent 写入，参数里带什么都不会当成代码执行。 */
         (function () {
           var q = new URLSearchParams(window.location.search);
@@ -155,21 +157,32 @@
             v = v.trim();
             return v ? v.slice(0, max) : dflt;
           }
-          var to = pick('to', '07', 24);
+          var to = pick('to', '', 24);
           var msg = pick('msg', '圣诞快乐，新年快乐。', 120);
-          var from = pick('from', 'Ln', 24);
+          var from = pick('from', '', 24);
           var anonRaw = q.get('anon');
           var anon = anonRaw !== null && anonRaw !== '0' && anonRaw.toLowerCase() !== 'false';
-          document.getElementById('gTo').textContent = to;
-          document.getElementById('gName').textContent = to;
+          var toLine = document.getElementById('gToLine');
+          var titleEl = document.getElementById('gTitle');
+          if (to) {
+            document.getElementById('gTo').textContent = to;
+            document.getElementById('gName').textContent = to;
+            toLine.hidden = false;
+            titleEl.hidden = false;
+          } else {
+            toLine.hidden = true;
+            titleEl.hidden = true;
+          }
           document.getElementById('gMsg').textContent = msg;
           var fromEl = document.getElementById('gFrom');
-          if (anon) {
-            fromEl.style.display = 'none';
+          if (anon || !from) {
+            fromEl.hidden = true;
+            fromEl.textContent = '';
           } else {
             fromEl.textContent = '—— ' + from;
+            fromEl.hidden = false;
           }
-          document.title = '送给 ' + to + ' 的圣诞树';
+          document.title = to ? '送给 ' + to + ' 的圣诞树' : '圣诞树';
         })();
 
         var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
