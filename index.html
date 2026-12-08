@@ -1353,11 +1353,13 @@
             /* 照片要正对观众：把旋转目标对齐到最近的整圈，散开期间慢慢转正 */
             targetRotY = Math.round(targetRotY / (Math.PI * 2)) * Math.PI * 2;
             photoBoostTarget = 1.9;
+            photoBrightTarget = 0.72;
             startAnim(nebPos, 800);
           } else {
             photoPhase = 'return';
             photoBoostTarget = 1;
             photoMixTarget = 0;
+            photoBrightTarget = 1;
             treeMat.uniforms.uTex.value = softDot;
             treeMat.blending = THREE.AdditiveBlending;
             startAnim(treePos, 1500, treeColors);
