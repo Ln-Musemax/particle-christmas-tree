@@ -590,7 +590,7 @@
                     <p class="photo-name" id="photoName"></p>
                     <div style="display:flex;gap:14px;flex-wrap:wrap;margin:8px 0;font-size:14px">
                       <label><input type="radio" name="photoMode" value="clear" checked /> 清晰版（链接约七千字）</label>
-                      <label><input type="radio" name="photoMode" value="short" /> 短链版（约四千字，照片稍糊）</label>
+                      <label><input type="radio" name="photoMode" value="short" /> 短链版（约一千五百字，照片较糊）</label>
                     </div>
                     <p class="photo-stats" id="photoStats"></p>
                     <p class="photo-warn" id="photoWarn" hidden></p>
@@ -1155,9 +1155,9 @@
           if (!crop) return null;
           var modeEl = document.querySelector('input[name="photoMode"]:checked');
           var shortMode = modeEl && modeEl.value === "short";
-          var budget = shortMode ? 3000 : 5600;
+          var budget = shortMode ? 1050 : 5600;
           var candidates = shortMode
-            ? [[256,.58],[224,.55],[192,.58],[192,.46],[160,.55],[144,.5],[128,.55]]
+            ? [[160,.5],[144,.45],[128,.42],[112,.4],[96,.38],[80,.36],[72,.34]]
             : [[384,.78],[384,.62],[320,.72],[320,.58],[256,.72],[256,.58],[224,.62],[192,.66],[160,.7]];
           var best = null;
           for (var i = 0; i < candidates.length; i++) {
