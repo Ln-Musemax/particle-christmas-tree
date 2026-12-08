@@ -1157,13 +1157,16 @@
           var shortMode = modeEl && modeEl.value === "short";
           var totalLimit = shortMode ? 3000 : 5000;
           var budget = Math.max(700, Math.floor((totalLimit - buildLink().length - 45) * 3 / 4));
-          var candidates = shortMode
-            ? [[256,.55],[224,.52],[192,.5],[160,.46],[144,.44],[128,.42],[112,.4]]
-            : [[320,.62],[288,.58],[256,.58],[224,.55],[192,.52],[160,.5]];
+          /* 按像素面积定尺寸，不只看长边：方裁切和宽裁切像素数接近，
+             小区域不会因为面积更大、细节更密而比整图链接还长。 */
+          var targetArea = shortMode ? 40320 : 76800;
+          var maxLong = shortMode ? 256 : 320;
+          var baseScale = Math.min(1, Math.sqrt(targetArea / (crop.w * crop.h)), maxLong / Math.max(crop.w, crop.h));
+          var tries = [[1,.62],[1,.52],[.85,.55],[.85,.46],[.72,.5],[.72,.42],[.6,.46],[.5,.42]];
           var best = null;
-          for (var i = 0; i < candidates.length; i++) {
-            var longEdge = candidates[i][0], quality = candidates[i][1];
-            var scale = Math.min(1, longEdge / Math.max(crop.w, crop.h));
+          for (var i = 0; i < tries.length; i++) {
+            var scale = baseScale * tries[i][0];
+            var quality = tries[i][1];
             var cw = Math.max(1, Math.round(crop.w * scale));
             var ch = Math.max(1, Math.round(crop.h * scale));
             var canvas = document.createElement("canvas");
