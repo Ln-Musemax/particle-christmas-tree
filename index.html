@@ -1348,18 +1348,26 @@
           seq = 'scatter';
           startAnim(nebPos, SCATTER_MS);
         }
-        /* 有照片时的点按：点树直接 morph 成照片，照片出来后开始下雪；
+        /* 有照片时的点按：点树，粒子先往中间收缩消失，照片再由小放大，
+           像粒子汇聚出来的；照片出来后开始下雪。
            再点照片先慢慢消退，再重新聚成圣诞树 */
         function togglePhoto() {
           if (!photoPos || photoPhase || anim) return;
           if (displayMode === 'tree') {
-            photoPhase = 'morph';
-            /* 照片要正对观众：把旋转目标对齐到最近的整圈，飞行期间慢慢转正 */
+            photoPhase = 'contract';
+            /* 照片要正对观众：把旋转目标对齐到最近的整圈，收缩期间慢慢转正 */
             targetRotY = Math.round(targetRotY / (Math.PI * 2)) * Math.PI * 2;
-            photoBoostTarget = 1.9;
-            photoBrightTarget = 0.72;
+            photoBoostTarget = 1;
+            photoBrightTarget = 0;
             bgFadeTarget = 0.12;
-            startAnim(photoPos, 1500, photoColors);
+            var centerY = (TREE_H - 1.3) / 2;
+            var contractPos = new Float32Array(N * 3);
+            for (var q = 0; q < N; q++) {
+              contractPos[q * 3] = curPos[q * 3] * 0.06 + (Math.random() - 0.5) * 0.25;
+              contractPos[q * 3 + 1] = centerY + (curPos[q * 3 + 1] - centerY) * 0.06 + (Math.random() - 0.5) * 0.25;
+              contractPos[q * 3 + 2] = curPos[q * 3 + 2] * 0.06 + (Math.random() - 0.5) * 0.25;
+            }
+            startAnim(contractPos, 900);
           } else {
             photoPhase = 'fadeout';
             fadeStart = performance.now();
@@ -1507,11 +1515,22 @@
                 curPos.set(anim.to);
                 if (anim.toC) { colors.set(anim.toC); treeGeo.attributes.color.needsUpdate = true; }
                 anim = null;
-                if (photoPhase === 'scatter') {
-                  /* 散开到位 → morph 成照片：位置和颜色一起插值 */
-                  photoPhase = 'morph';
-                  startAnim(photoPos, 1500, photoColors);
-                } else if (photoPhase === 'morph') {
+                if (photoPhase === 'contract') {
+                  /* 粒子收缩消失到位 → 照片从中间一小团由小放大 */
+                  photoPhase = 'expand';
+                  var centerY2 = (TREE_H - 1.3) / 2;
+                  for (var q2 = 0; q2 < N; q2++) {
+                    curPos[q2 * 3] = photoPos[q2 * 3] * 0.08;
+                    curPos[q2 * 3 + 1] = centerY2 + (photoPos[q2 * 3 + 1] - centerY2) * 0.08;
+                    curPos[q2 * 3 + 2] = photoPos[q2 * 3 + 2] * 0.08;
+                  }
+                  colors.set(photoColors);
+                  treeGeo.attributes.color.needsUpdate = true;
+                  photoBoostTarget = 1.9;
+                  photoBright = 0;
+                  photoBrightTarget = 0.72;
+                  startAnim(photoPos, 1300, photoColors);
+                } else if (photoPhase === 'expand') {
                   photoPhase = null;
                   displayMode = 'photo';
                   /* 照片出来了，开始下雪：雪花重置到高空落下来 */
