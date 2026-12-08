@@ -1023,6 +1023,9 @@
             cellX *= fitScale;
             cellY *= fitScale;
           }
+          /* 整张照片缩到七成：格子间距跟着变短，近看更像把手机拿远的效果 */
+          cellX *= 0.7;
+          cellY *= 0.7;
           photoCell = Math.max(cellX, cellY);
           var centerY = (TREE_H - 1.3) / 2;    // 树干底 -1.3 到树冠顶 TREE_H 的中点
           var glow = 1.0;                      // 照片亮度：调色板原色直接用。旧公式 2.0*m/N 在 48×48 网格下固定算出 ≈0.46，整张照片只剩约 45% 亮度、颜色看不清，故去掉按粒子数的摊薄
