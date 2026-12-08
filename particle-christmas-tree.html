@@ -996,7 +996,8 @@
         var photoPhase = null;           // null | 'scatter' | 'morph' | 'return'
         var photoBoost = 1, photoBoostTarget = 1;  // 照片形态点的放大倍数：树 1 倍，照片 1.9 倍
         var photoMix = 0, photoMixTarget = 0;  // 0=树圆点，1=照片实心方块马赛克
-        var photoBright = 1, photoBrightTarget = 1;  // 落点防变暗：叠加发光时先慢慢压暗，落点切正常混合再恢复
+        var photoBright = 1, photoBrightTarget = 1;  // 照片亮度系数
+        var bgFade = 1, bgFadeTarget = 1;  // 背景暖光晕/光斑：照片形态时压暗，别影响照片
         function buildPhotoTargets() {
           if (photoPos) return;
           var ps = window.__photoState;
@@ -1354,12 +1355,14 @@
             targetRotY = Math.round(targetRotY / (Math.PI * 2)) * Math.PI * 2;
             photoBoostTarget = 1.9;
             photoBrightTarget = 0.72;
+            bgFadeTarget = 0.12;
             startAnim(nebPos, 800);
           } else {
             photoPhase = 'return';
             photoBoostTarget = 1;
             photoMixTarget = 0;
             photoBrightTarget = 1;
+            bgFadeTarget = 1;
             treeMat.uniforms.uTex.value = softDot;
             treeMat.blending = THREE.AdditiveBlending;
             startAnim(treePos, 1500, treeColors);
@@ -1567,9 +1570,11 @@
             /* 氛围呼吸：暖光像炉火一样轻轻闪，背景星和光斑慢慢明暗 */
             warm.intensity = 1.08 + Math.sin(elapsed * 7.3) * 0.05 + Math.sin(elapsed * 12.7) * 0.04;
             bgStarMat.opacity = 0.62 + Math.sin(elapsed * 0.6) * 0.16;
+            bgFade += (bgFadeTarget - bgFade) * Math.min(1, dt * 2.5);
+            backdrop.material.opacity = 0.5 * bgFade;
             for (var bi = 0; bi < bokehs.length; bi++) {
               var bk = bokehs[bi];
-              bk.mat.opacity = bk.base + Math.sin(elapsed * bk.speed + bk.phase) * 0.05;
+              bk.mat.opacity = (bk.base + Math.sin(elapsed * bk.speed + bk.phase) * 0.05) * bgFade;
               bk.spr.position.y = bk.y + Math.sin(elapsed * bk.speed * 0.7 + bk.phase) * 0.35;
             }
 
