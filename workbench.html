@@ -592,6 +592,11 @@
                       <label><input type="radio" name="photoMode" value="clear" checked /> 清晰版（链接五千字以内）</label>
                       <label><input type="radio" name="photoMode" value="short" /> 短链版（约三千字，照片稍糊）</label>
                     </div>
+                    <div style="display:flex;gap:14px;flex-wrap:wrap;margin:8px 0;font-size:14px">
+                      <span>显示方向：</span>
+                      <label><input type="radio" name="photoOrient" value="land" checked /> 横版</label>
+                      <label><input type="radio" name="photoOrient" value="port" /> 竖版（横图旋转填满竖屏）</label>
+                    </div>
                     <p class="photo-stats" id="photoStats"></p>
                     <p class="photo-warn" id="photoWarn" hidden></p>
                     <div class="photo-btns">
@@ -1114,6 +1119,10 @@
         function finishGen() {
           if (!photoData) { showResult(buildLink()); return; }
           var base = buildBaseWithAr();
+          var orientEl = document.querySelector('input[name="photoOrient"]:checked');
+          if (orientEl && orientEl.value === "port") {
+            base += (base.indexOf("?") >= 0 ? "&" : "?") + "orient=port";
+          }
           var payload = photoData.payload;
           var rand = new Uint8Array(4);
           crypto.getRandomValues(rand);
@@ -1686,6 +1695,9 @@
           applyCropResult();
         });
 
+        document.querySelectorAll('input[name="photoOrient"]').forEach(function (el) {
+          el.addEventListener("change", refresh);
+        });
         document.querySelectorAll('input[name="photoMode"]').forEach(function (el) {
           el.addEventListener("change", function () { if (cropSourceImg && crop) applyCropResult(); });
         });

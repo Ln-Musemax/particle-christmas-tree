@@ -203,6 +203,14 @@
         pointer-events: auto;
         cursor: pointer;
       }
+      #photoImg.rotate {
+        max-width: 72vh;
+        max-height: 94vw;
+        transform: translate(-50%, -50%) rotate(90deg) scale(.08);
+      }
+      #photoImg.rotate.show {
+        transform: translate(-50%, -50%) rotate(90deg) scale(1);
+      }
       .vignette {
         position: fixed; inset: 0;
         pointer-events: none;
@@ -1116,6 +1124,13 @@
           if (!ps || ps.status !== 'ready' || !ps.imageSrc) return;
           photoImg.src = ps.imageSrc;
           hasPhoto = true;
+          var orient = null;
+          try { orient = new URLSearchParams(window.location.search).get('orient'); } catch (e) {}
+          photoImg.onload = function () {
+            if (orient === 'port' && photoImg.naturalWidth > photoImg.naturalHeight) {
+              photoImg.classList.add('rotate');
+            }
+          };
           var hint = document.querySelector('.hint');
           if (hint) hint.innerHTML = '点星星放音乐&ensp;·&ensp;点树看照片&ensp;·&ensp;拖动转着看';
         }
