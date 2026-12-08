@@ -983,6 +983,7 @@
         var photoPos = null, photoColors = null;
         var displayMode = 'tree';        // 'tree' | 'photo'
         var photoPhase = null;           // null | 'scatter' | 'morph' | 'return'
+        var photoBoost = 1, photoBoostTarget = 1;  // 照片形态点的放大倍数：树 1 倍，照片 1.9 倍
         function buildPhotoTargets() {
           if (photoPos) return;
           var ps = window.__photoState;
@@ -998,16 +999,24 @@
           var cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
           /* ar 横向换算：解码网格是 48×48 正方形，原始裁切宽÷高 = ar，
              所以横向格距 = 纵向格距 × ar，长方形才不变形。
-             换算后整体再等比收进树高方框（长边贴树高），宽照片不会撑出画面。
+             换算后长边放到 12（约等于树高），再按屏幕可见宽度钳制，宽照片不撑出屏。
              ar 缺失/不合法时为 1，cellX = cellY，跟原来的正方形摆放完全一致。 */
           var ar = 1;
           if (ps && typeof ps.ar === 'number' && isFinite(ps.ar) && ps.ar > 0) ar = ps.ar;
           if (ar < 0.2) ar = 0.2;
           if (ar > 5) ar = 5;
-          var cellY = TREE_H / 100;            // 纵向：100 格 ↔ 树高
-          var cellX = cellY * ar;              // 横向：按 ar 拉伸/收窄
-          if (cellX * 100 > TREE_H) {
-            var fitScale = TREE_H / (cellX * 100);
+          /* 照片占满画面：长边 = 12（约等于树高）。旧算法把 48 格按 100 格算，
+             照片只有树高一半、宽照片只有约 1/4 高，在手机上只剩一小块，
+             点又稀，才看不出来。再按屏幕可见宽度钳制，宽照片不撑出屏。 */
+          var spanX = maxX - minX + 1, spanY = maxY - minY + 1;
+          var cell = 12 / Math.max(spanY, spanX * ar);
+          var cellX = cell * ar, cellY = cell;
+          var aspect = window.innerWidth / window.innerHeight;
+          var dist = aspect < 0.8 ? 22 : 17;
+          var halfW = dist * Math.tan(55 * Math.PI / 360) * aspect;
+          var maxW = halfW * 2 * 0.92;
+          if (spanX * cellX > maxW) {
+            var fitScale = maxW / (spanX * cellX);
             cellX *= fitScale;
             cellY *= fitScale;
           }
@@ -1034,15 +1043,16 @@
         treeGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
         treeGeo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
         var treeMat = new THREE.ShaderMaterial({
-          uniforms: { uTex: { value: softDot }, uPx: { value: renderer.getPixelRatio() } },
+          uniforms: { uTex: { value: softDot }, uPx: { value: renderer.getPixelRatio() }, uBoost: { value: 1 } },
           vertexShader: [
             'attribute float aSize;',
             'varying vec3 vColor;',
             'uniform float uPx;',
+            'uniform float uBoost;',
             'void main(){',
             '  vColor = color;',
             '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
-            '  gl_PointSize = aSize * uPx * (280.0 / -mv.z);',
+            '  gl_PointSize = aSize * uPx * uBoost * (280.0 / -mv.z);',
             '  gl_Position = projectionMatrix * mv;',
             '}'
           ].join('\n'),
@@ -1320,9 +1330,11 @@
             photoPhase = 'scatter';
             /* 照片要正对观众：把旋转目标对齐到最近的整圈，散开期间慢慢转正 */
             targetRotY = Math.round(targetRotY / (Math.PI * 2)) * Math.PI * 2;
+            photoBoostTarget = 1.9;
             startAnim(nebPos, 800);
           } else {
             photoPhase = 'return';
+            photoBoostTarget = 1;
             startAnim(treePos, 1500, treeColors);
           }
         }
@@ -1531,6 +1543,10 @@
               bk.mat.opacity = bk.base + Math.sin(elapsed * bk.speed + bk.phase) * 0.05;
               bk.spr.position.y = bk.y + Math.sin(elapsed * bk.speed * 0.7 + bk.phase) * 0.35;
             }
+
+            /* 照片形态点放大：morph 时从 1 平滑到 1.9，变回树时回到 1 */
+            photoBoost += (photoBoostTarget - photoBoost) * Math.min(1, dt * 3);
+            treeMat.uniforms.uBoost.value = photoBoost;
 
             /* 旋转（照片形态和 morph 期间不自转，免得照片转走） */
             if (!dragging && !reduceMotion && displayMode === 'tree' && !photoPhase) targetRotY += dt * 0.12;
