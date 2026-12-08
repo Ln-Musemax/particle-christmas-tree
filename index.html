@@ -913,7 +913,16 @@
           return new THREE.CanvasTexture(c);
         }
         var softDot = dotTexture('rgba(255,255,255,1)', 'rgba(255,255,255,0.35)');
-        var squareTex = dotTexture('rgba(255,255,255,1)', 'rgba(255,255,255,1)');  // 实心方块贴图：照片落点变马赛克时用
+        /* 实心方块贴图：整张纯白。不能用 dotTexture，它带径向渐变，
+           外圈会淡出，方块就又变回小圆点、中间留空隙 */
+        var squareTex = (function () {
+          var c = document.createElement('canvas');
+          c.width = c.height = 64;
+          var g = c.getContext('2d');
+          g.fillStyle = 'rgba(255,255,255,1)';
+          g.fillRect(0, 0, 64, 64);
+          return new THREE.CanvasTexture(c);
+        })();
 
         /* ---------- 圣诞树粒子 ---------- */
         var TREE_H = 10.5, BASE_R = 4.4;
@@ -987,6 +996,7 @@
         var photoPhase = null;           // null | 'scatter' | 'morph' | 'return'
         var photoBoost = 1, photoBoostTarget = 1;  // 照片形态点的放大倍数：树 1 倍，照片 1.9 倍
         var photoMix = 0, photoMixTarget = 0;  // 0=树圆点，1=照片实心方块马赛克
+        var photoBright = 1, photoBrightTarget = 1;  // 落点防变暗：叠加发光时先慢慢压暗，落点切正常混合再恢复
         function buildPhotoTargets() {
           if (photoPos) return;
           var ps = window.__photoState;
@@ -1051,7 +1061,7 @@
         treeGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
         treeGeo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
         var treeMat = new THREE.ShaderMaterial({
-          uniforms: { uTex: { value: softDot }, uPx: { value: renderer.getPixelRatio() }, uBoost: { value: 1 }, uMinSize: { value: 0 }, uPhoto: { value: 0 } },
+          uniforms: { uTex: { value: softDot }, uPx: { value: renderer.getPixelRatio() }, uBoost: { value: 1 }, uMinSize: { value: 0 }, uPhoto: { value: 0 }, uBright: { value: 1 } },
           vertexShader: [
             'attribute float aSize;',
             'varying vec3 vColor;',
@@ -1069,10 +1079,11 @@
           ].join('\n'),
           fragmentShader: [
             'uniform sampler2D uTex;',
+            'uniform float uBright;',
             'varying vec3 vColor;',
             'void main(){',
             '  vec4 t = texture2D(uTex, gl_PointCoord);',
-            '  gl_FragColor = vec4(vColor, 1.0) * t;',
+            '  gl_FragColor = vec4(vColor * uBright, 1.0) * t;',
             '}'
           ].join('\n'),
           vertexColors: true,
@@ -1499,13 +1510,8 @@
                 } else if (photoPhase === 'morph') {
                   photoPhase = null;
                   displayMode = 'photo';
-                  /* 落点变实心方块马赛克：方形贴图 + 正常混合，尺寸 0.3 秒内收成统一格距 */
-                  treeMat.uniforms.uTex.value = squareTex;
-                  treeMat.blending = THREE.NormalBlending;
-                  /* 280 这个系数是按树的小圆点调的，方块要除回来才正好填满格子，
-                     系数 = 屏高 / (2*tan(27.5°)*280) ≈ 屏高 / 291.5，否则方块只有格距 1/3、中间全是空隙 */
-                  treeMat.uniforms.uMinSize.value = photoCell * window.innerHeight / 252;
-                  photoMixTarget = 1;
+                  /* 落点不切换：保持飞行时发光圆点的样子。
+                     切正常混合会突然变暗，用户确认变暗前更好看，故不切。 */
                 } else if (photoPhase === 'return') {
                   photoPhase = null;
                   displayMode = 'tree';
@@ -1570,6 +1576,8 @@
             treeMat.uniforms.uBoost.value = photoBoost;
             photoMix += (photoMixTarget - photoMix) * Math.min(1, dt * 4);
             treeMat.uniforms.uPhoto.value = photoMix;
+            photoBright += (photoBrightTarget - photoBright) * Math.min(1, dt * 2.5);
+            treeMat.uniforms.uBright.value = photoBright;
 
             /* 旋转（照片形态和 morph 期间不自转，免得照片转走） */
             if (!dragging && !reduceMotion && displayMode === 'tree' && !photoPhase) targetRotY += dt * 0.12;
