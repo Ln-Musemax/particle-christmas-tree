@@ -998,6 +998,8 @@
         var photoMix = 0, photoMixTarget = 0;  // 0=树圆点，1=照片实心方块马赛克
         var photoBright = 1, photoBrightTarget = 1;  // 照片亮度系数
         var bgFade = 1, bgFadeTarget = 1;  // 背景暖光晕/光斑：照片形态时压暗，别影响照片
+        var photoSnow = false;  // 照片出来后开始下雪，点照片消退时停
+        var fadeStart = 0;
         function buildPhotoTargets() {
           if (photoPos) return;
           var ps = window.__photoState;
@@ -1346,26 +1348,23 @@
           seq = 'scatter';
           startAnim(nebPos, SCATTER_MS);
         }
-        /* 有照片时的点按：树 → 先散开(0.8s) → morph 成照片(1.5s)；照片 → morph 回树(1.5s) */
+        /* 有照片时的点按：点树直接 morph 成照片，照片出来后开始下雪；
+           再点照片先慢慢消退，再重新聚成圣诞树 */
         function togglePhoto() {
           if (!photoPos || photoPhase || anim) return;
           if (displayMode === 'tree') {
-            photoPhase = 'scatter';
-            /* 照片要正对观众：把旋转目标对齐到最近的整圈，散开期间慢慢转正 */
+            photoPhase = 'morph';
+            /* 照片要正对观众：把旋转目标对齐到最近的整圈，飞行期间慢慢转正 */
             targetRotY = Math.round(targetRotY / (Math.PI * 2)) * Math.PI * 2;
             photoBoostTarget = 1.9;
             photoBrightTarget = 0.72;
             bgFadeTarget = 0.12;
-            startAnim(nebPos, 800);
+            startAnim(photoPos, 1500, photoColors);
           } else {
-            photoPhase = 'return';
-            photoBoostTarget = 1;
-            photoMixTarget = 0;
-            photoBrightTarget = 1;
-            bgFadeTarget = 1;
-            treeMat.uniforms.uTex.value = softDot;
-            treeMat.blending = THREE.AdditiveBlending;
-            startAnim(treePos, 1500, treeColors);
+            photoPhase = 'fadeout';
+            fadeStart = performance.now();
+            photoBrightTarget = 0;
+            photoSnow = false;
           }
         }
 
@@ -1515,8 +1514,16 @@
                 } else if (photoPhase === 'morph') {
                   photoPhase = null;
                   displayMode = 'photo';
-                  /* 落点不切换：保持飞行时发光圆点的样子。
-                     切正常混合会突然变暗，用户确认变暗前更好看，故不切。 */
+                  /* 照片出来了，开始下雪：雪花重置到高空落下来 */
+                  photoSnow = true;
+                  var bp0 = burstGeo.attributes.position.array;
+                  for (var b0 = 0; b0 < BURST_N; b0++) {
+                    bp0[b0 * 3] = (Math.random() - 0.5) * 48;
+                    bp0[b0 * 3 + 1] = 13 + Math.random() * 17;
+                    bp0[b0 * 3 + 2] = (Math.random() - 0.5) * 48;
+                  }
+                  burstGeo.attributes.position.needsUpdate = true;
+                  burstSnow.visible = true;
                 } else if (photoPhase === 'return') {
                   photoPhase = null;
                   displayMode = 'tree';
@@ -1552,6 +1559,17 @@
                 if (anim.toC) treeGeo.attributes.color.needsUpdate = true;
               }
               treeGeo.attributes.position.needsUpdate = true;
+            }
+            /* 照片消退够了 → 重新聚成圣诞树，亮度慢慢恢复 */
+            if (photoPhase === 'fadeout' && now - fadeStart >= 900) {
+              photoPhase = 'return';
+              photoBoostTarget = 1;
+              photoMixTarget = 0;
+              photoBrightTarget = 1;
+              bgFadeTarget = 1;
+              treeMat.uniforms.uTex.value = softDot;
+              treeMat.blending = THREE.AdditiveBlending;
+              startAnim(treePos, 1500, treeColors);
             }
             /* 雪下够了 → 星云重新聚回成树 */
             if (seq === 'snowfall' && now - seqStart >= SNOW_MS) {
@@ -1605,7 +1623,7 @@
             snowGeo.attributes.position.needsUpdate = true;
 
             /* 暴雪层：降雪阶段升到满强度，聚回阶段渐渐停 */
-            var burstTarget = seq === 'snowfall' ? 1 : 0;
+            var burstTarget = seq === 'snowfall' ? 1 : (photoSnow ? 0.85 : 0);
             burstLevel += (burstTarget - burstLevel) * Math.min(1, dt * 2.4);
             if (burstLevel > 0.01) {
               burstSnow.visible = true;
@@ -1615,7 +1633,7 @@
                 bp2[m * 3 + 1] -= burstSpeed[m] * dt;
                 bp2[m * 3] += Math.sin(elapsed * 1.4 + burstPhase[m]) * dt * 0.9;
                 if (bp2[m * 3 + 1] < -2) {
-                  if (seq === 'snowfall') {
+                  if (seq === 'snowfall' || photoSnow) {
                     /* 还在下：落地的从顶部补回来，保持雪幕不断 */
                     bp2[m * 3 + 1] = 24 + Math.random() * 6;
                     bp2[m * 3] = (Math.random() - 0.5) * 48;
