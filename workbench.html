@@ -588,6 +588,10 @@
                   </div>
                   <div class="photo-meta">
                     <p class="photo-name" id="photoName"></p>
+                    <div style="display:flex;gap:14px;flex-wrap:wrap;margin:8px 0;font-size:14px">
+                      <label><input type="radio" name="photoMode" value="clear" checked /> 清晰版（链接约七千字）</label>
+                      <label><input type="radio" name="photoMode" value="short" /> 短链版（约四千字，照片稍糊）</label>
+                    </div>
                     <p class="photo-stats" id="photoStats"></p>
                     <p class="photo-warn" id="photoWarn" hidden></p>
                     <div class="photo-btns">
@@ -1149,7 +1153,12 @@
            链接约七千字；显示的是照片本身，不再转粒子。 */
         function encodeOriginalPhoto(img) {
           if (!crop) return null;
-          var candidates = [[384,.78],[384,.62],[320,.72],[320,.58],[256,.72],[256,.58],[224,.62],[192,.66],[160,.7]];
+          var modeEl = document.querySelector('input[name="photoMode"]:checked');
+          var shortMode = modeEl && modeEl.value === "short";
+          var budget = shortMode ? 3000 : 5600;
+          var candidates = shortMode
+            ? [[256,.58],[224,.55],[192,.58],[192,.46],[160,.55],[144,.5],[128,.55]]
+            : [[384,.78],[384,.62],[320,.72],[320,.58],[256,.72],[256,.58],[224,.62],[192,.66],[160,.7]];
           var best = null;
           for (var i = 0; i < candidates.length; i++) {
             var longEdge = candidates[i][0], quality = candidates[i][1];
@@ -1174,7 +1183,7 @@
             var payload = fmt + b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
             var item = { payload: payload, width: cw, height: ch, bytes: bytes, format: fmt };
             if (!best || bytes < best.bytes) best = item;
-            if (bytes <= 5600) return item;
+            if (bytes <= budget) return item;
           }
           return best;
         }
@@ -1673,6 +1682,9 @@
           applyCropResult();
         });
 
+        document.querySelectorAll('input[name="photoMode"]').forEach(function (el) {
+          el.addEventListener("change", function () { if (cropSourceImg && crop) applyCropResult(); });
+        });
         genBtn.addEventListener("click", startGen);
         regenBtn.addEventListener("click", startGen);
 
