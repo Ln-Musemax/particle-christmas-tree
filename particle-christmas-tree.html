@@ -269,6 +269,295 @@
       })();
     </script>
     <script>
+// Pure-JS raw DEFLATE (RFC 1951) encoder + decoder, no browser APIs.
+// Shared by workbench (encode) and tree (decode). ES5-style, no dependencies.
+// deflateRaw(Uint8Array) -> Uint8Array ; inflateRaw(Uint8Array) -> Uint8Array (throws on bad data)
+(function (global) {
+  'use strict';
+
+  var LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+  var LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+  var DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+  var DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+  var CLEN_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+  function fixedLitLenLengths() {
+    var lens = new Array(288);
+    var i;
+    for (i = 0; i < 144; i++) lens[i] = 8;
+    for (i = 144; i < 256; i++) lens[i] = 9;
+    for (i = 256; i < 280; i++) lens[i] = 7;
+    for (i = 280; i < 288; i++) lens[i] = 8;
+    return lens;
+  }
+  function fixedDistLengths() {
+    var lens = new Array(30);
+    for (var i = 0; i < 30; i++) lens[i] = 5;
+    return lens;
+  }
+
+  // Canonical Huffman: lengths[] -> {codes[], lens[]} ; encode emits code bits reversed (LSB-first on the wire)
+  function buildCodes(lens) {
+    var maxLen = 0, blCount = [], i, code = 0, nextCode = [];
+    for (i = 0; i < lens.length; i++) if (lens[i] > maxLen) maxLen = lens[i];
+    for (i = 0; i <= maxLen; i++) blCount[i] = 0;
+    for (i = 0; i < lens.length; i++) blCount[lens[i]]++;
+    blCount[0] = 0;
+    for (i = 1; i <= maxLen; i++) { code = (code + blCount[i - 1]) << 1; nextCode[i] = code; }
+    var codes = new Array(lens.length);
+    for (i = 0; i < lens.length; i++) {
+      var len = lens[i];
+      if (len !== 0) { codes[i] = nextCode[len]; nextCode[len]++; }
+    }
+    return { codes: codes, lens: lens, maxLen: maxLen };
+  }
+  // reverse the low `len` bits of `code` (DEFLATE packs Huffman codes MSB-first within the code, bits go LSB-first)
+  function reverseBits(code, len) {
+    var r = 0;
+    for (var i = 0; i < len; i++) { r = (r << 1) | (code & 1); code >>= 1; }
+    return r;
+  }
+
+  function BitWriter() {
+    this.out = [];
+    this.acc = 0;
+    this.nbits = 0;
+  }
+  BitWriter.prototype.write = function (value, len) {
+    this.acc |= (value << this.nbits);
+    this.nbits += len;
+    while (this.nbits >= 8) {
+      this.out.push(this.acc & 0xff);
+      this.acc >>= 8;
+      this.nbits -= 8;
+    }
+  };
+  BitWriter.prototype.writeCode = function (code, len) {
+    this.write(reverseBits(code, len), len);
+  };
+  BitWriter.prototype.finish = function () {
+    if (this.nbits > 0) { this.out.push(this.acc & 0xff); this.acc = 0; this.nbits = 0; }
+    return new Uint8Array(this.out);
+  };
+
+  function lengthCodeOf(len) {
+    var i;
+    for (i = 28; i >= 0; i--) {
+      if (len >= LEN_BASE[i]) return i;
+    }
+    return 0;
+  }
+  function distCodeOf(dist) {
+    var i;
+    for (i = 29; i >= 0; i--) {
+      if (dist >= DIST_BASE[i]) return i;
+    }
+    return 0;
+  }
+
+  function deflateRaw(input) {
+    var litTable = buildCodes(fixedLitLenLengths());
+    var distTable = buildCodes(fixedDistLengths());
+    var w = new BitWriter();
+    w.write(1, 1);      // BFINAL
+    w.write(1, 2);      // BTYPE = 01 fixed Huffman
+    var n = input.length;
+    if (n === 0) {
+      w.writeCode(litTable.codes[256], litTable.lens[256]);
+      return w.finish();
+    }
+    // hash chains over 3-byte sequences (hash size 8192)
+    var head = new Int32Array(8192);
+    var prev = new Int32Array(n);
+    var i;
+    for (i = 0; i < 8192; i++) head[i] = -1;
+    function hashAt(p) {
+      return ((input[p] << 16) ^ (input[p + 1] << 8) ^ input[p + 2]) & 8191;
+    }
+    function emitLit(b) { w.writeCode(litTable.codes[b], litTable.lens[b]); }
+    function emitMatch(len, dist) {
+      var lc = lengthCodeOf(len);
+      w.writeCode(litTable.codes[257 + lc], litTable.lens[257 + lc]);
+      if (LEN_EXTRA[lc]) w.write(len - LEN_BASE[lc], LEN_EXTRA[lc]);
+      var dc = distCodeOf(dist);
+      w.writeCode(distTable.codes[dc], distTable.lens[dc]);
+      if (DIST_EXTRA[dc]) w.write(dist - DIST_BASE[dc], DIST_EXTRA[dc]);
+    }
+    function bestAt(p) {
+      var bestLen = 0, bestDist = 0;
+      if (p + 3 <= n) {
+        var h = hashAt(p);
+        var cand = head[h];
+        var tries = 0;
+        while (cand >= 0 && tries < 32) {
+          var dist = p - cand;
+          if (dist > 32768) break;
+          var len = 0;
+          while (len < 258 && p + len < n && input[cand + len] === input[p + len]) len++;
+          if (len >= 3 && len > bestLen) { bestLen = len; bestDist = dist; if (len >= 258) break; }
+          cand = prev[cand];
+          tries++;
+        }
+      }
+      return { len: bestLen, dist: bestDist };
+    }
+    function insertPos(p) {
+      if (p + 3 <= n) {
+        var hh = hashAt(p);
+        prev[p] = head[hh];
+        head[hh] = p;
+      }
+    }
+    var pos = 0;
+    while (pos < n) {
+      var cur = bestAt(pos);
+      if (cur.len >= 3) {
+        insertPos(pos);
+        var nxt = (pos + 1 < n) ? bestAt(pos + 1) : { len: 0, dist: 0 };
+        if (nxt.len > cur.len) { emitLit(input[pos]); pos++; continue; }
+        emitMatch(cur.len, cur.dist);
+        var end = pos + cur.len;
+        pos++;
+        while (pos < end) { insertPos(pos); pos++; }
+      } else {
+        emitLit(input[pos]);
+        insertPos(pos);
+        pos++;
+      }
+    }
+    w.writeCode(litTable.codes[256], litTable.lens[256]); // end of block
+    return w.finish();
+  }
+
+  function BitReader(data) {
+    this.data = data;
+    this.pos = 0;   // byte position
+    this.acc = 0;
+    this.nbits = 0;
+  }
+  BitReader.prototype.read = function (len) {
+    while (this.nbits < len) {
+      if (this.pos >= this.data.length) throw new Error('unexpected end of deflate stream');
+      this.acc |= (this.data[this.pos++] << this.nbits);
+      this.nbits += 8;
+    }
+    var v = this.acc & ((1 << len) - 1);
+    this.acc >>= len;
+    this.nbits -= len;
+    return v;
+  };
+  BitReader.prototype.alignByte = function () { this.acc = 0; this.nbits = 0; };
+
+  // decode one symbol from a canonical Huffman table built from lengths[]
+  function HuffmanDecoder(lens) {
+    var table = buildCodes(lens);
+    // per-length: map code -> symbol (code stored MSB-first as in the stream)
+    var byLen = [];
+    for (var i = 0; i < lens.length; i++) {
+      var len = lens[i];
+      if (len === 0) continue;
+      if (!byLen[len]) byLen[len] = {};
+      byLen[len][table.codes[i]] = i;
+    }
+    this.byLen = byLen;
+    this.maxLen = table.maxLen;
+  }
+  HuffmanDecoder.prototype.decode = function (br) {
+    var code = 0;
+    for (var len = 1; len <= this.maxLen; len++) {
+      code = (code << 1) | br.read(1);
+      var m = this.byLen[len];
+      if (m && m[code] !== undefined) return m[code];
+    }
+    throw new Error('invalid huffman code');
+  };
+
+  function inflateBlock(br, litDec, distDec, out) {
+    for (;;) {
+      var sym = litDec.decode(br);
+      if (sym < 256) {
+        out.push(sym);
+      } else if (sym === 256) {
+        return;
+      } else {
+        var li = sym - 257;
+        if (li < 0 || li > 28) throw new Error('bad length symbol');
+        var len = LEN_BASE[li] + (LEN_EXTRA[li] ? br.read(LEN_EXTRA[li]) : 0);
+        var dsym = distDec.decode(br);
+        if (dsym > 29) throw new Error('bad distance symbol');
+        var dist = DIST_BASE[dsym] + (DIST_EXTRA[dsym] ? br.read(DIST_EXTRA[dsym]) : 0);
+        if (dist > out.length) throw new Error('distance too far back');
+        var from = out.length - dist;
+        for (var k = 0; k < len; k++) out.push(out[from + k]);
+      }
+    }
+  }
+
+  function inflateRaw(input) {
+    var br = new BitReader(input);
+    var out = [];
+    var finalBlock = false;
+    while (!finalBlock) {
+      finalBlock = br.read(1) === 1;
+      var btype = br.read(2);
+      if (btype === 0) {
+        br.alignByte();
+        if (br.pos + 4 > input.length) throw new Error('bad stored block');
+        var len = input[br.pos] | (input[br.pos + 1] << 8);
+        var nlen = input[br.pos + 2] | (input[br.pos + 3] << 8);
+        if (len !== (nlen ^ 0xffff)) throw new Error('bad stored block length');
+        br.pos += 4;
+        if (br.pos + len > input.length) throw new Error('stored block overruns input');
+        for (var i = 0; i < len; i++) out.push(input[br.pos++]);
+      } else if (btype === 1) {
+        inflateBlock(br, new HuffmanDecoder(fixedLitLenLengths()), new HuffmanDecoder(fixedDistLengths()), out);
+      } else if (btype === 2) {
+        var hlit = br.read(5) + 257;
+        var hdist = br.read(5) + 1;
+        var hclen = br.read(4) + 4;
+        var clLens = new Array(19);
+        for (var c = 0; c < 19; c++) clLens[c] = 0;
+        for (c = 0; c < hclen; c++) clLens[CLEN_ORDER[c]] = br.read(3);
+        var clDec = new HuffmanDecoder(clLens);
+        var lens = [];
+        while (lens.length < hlit + hdist) {
+          var s = clDec.decode(br);
+          if (s < 16) {
+            lens.push(s);
+          } else if (s === 16) {
+            if (!lens.length) throw new Error('repeat with no previous length');
+            var prevLen = lens[lens.length - 1];
+            var rep = 3 + br.read(2);
+            for (var r = 0; r < rep; r++) lens.push(prevLen);
+          } else if (s === 17) {
+            var rep17 = 3 + br.read(3);
+            for (var r17 = 0; r17 < rep17; r17++) lens.push(0);
+          } else if (s === 18) {
+            var rep18 = 11 + br.read(7);
+            for (var r18 = 0; r18 < rep18; r18++) lens.push(0);
+          } else {
+            throw new Error('bad code-length symbol');
+          }
+        }
+        if (lens.length > hlit + hdist) throw new Error('too many code lengths');
+        var litLens = lens.slice(0, hlit);
+        var distLens = lens.slice(hlit);
+        while (distLens.length < 30) distLens.push(0);
+        // a dynamic block with zero distance codes is legal: single 0-length code
+        if (distLens.every(function (x) { return x === 0; })) distLens = [0].concat(distLens.slice(1));
+        inflateBlock(br, new HuffmanDecoder(litLens), new HuffmanDecoder(distLens), out);
+      } else {
+        throw new Error('bad block type');
+      }
+    }
+    return new Uint8Array(out);
+  }
+
+  global.__deflateRaw = deflateRaw;
+  global.__inflateRaw = inflateRaw;
+})(typeof self !== 'undefined' ? self : (typeof globalThis !== 'undefined' ? globalThis : this));
+    </script>
+    <script>
       /* ============ 兜底提示 + 3D 组件动态加载 ============
          以前 three.min.js 是同步阻塞加载：微信里网速一慢，浏览器在脚本下完之前
          连第一帧都不画，看着就是空白页；老内核解析不了新语法时也是干等。
@@ -287,16 +576,24 @@
         if (p) p.textContent = msg;
       };
       /* ============ 照片粒子数据：读 hash 的 #p / #h，先验校验码再解码 ============
-         #p 是 base64url 编码的紧凑二进制；#h 是它原始字节 SHA-256 的前 8 位 hex。
-         校验对不上 → 全屏固定文案，绝不显示任何照片、也不只显示普通树；
-         其他解码失败 → 另一句固定文案。没有 #p 时什么都不做，普通树行为不变。
+         #p 是 base64url 编码的二进制；#h 是它原始字节 SHA-256 的前 8 位 hex。
+         v2 网格格式：1543 字节明文体。布局：[0]=0x02 版本 | [1..4]=u32 随机数（小端）
+         | [5]=48 网格边长 | [6]=32 调色板数 | [7..102]=调色板 32×RGB
+         | [103..1542]=5bit 调色板序号，行优先，48×48=2304 格。
+         v3 网格格式：[0]=0x03 | [1..4]=u32 随机数 | [5]=grid（48 或 32）
+         | [6]=palCount（16 或 32）| [7..]=raw DEFLATE 流（纯 JS __inflateRaw 解压）；
+         解压体 = 调色板 palCount×3 字节 + 打包序号（每格 4 或 5 bit，LSB 优先）。
+         校验码、长度、版本任一项对不上 → 固定文案，绝不显示任何照片、
+         也不只显示普通树。没有 #p 时什么都不做，普通树行为不变。
          解码与 3D 组件并行进行，状态放在 __photoState 里，树那边在首帧时按
-         状态决定要不要收起加载层（见 __startTree 里的 tryFinishLoading）。 */
-      window.__photoState = { has: false, status: 'none', data: null, message: null };
+         状态决定要不要收起加载层（见 __startTree 里的 tryFinishLoading）。
+         ar（裁切宽÷高）由工作台随链接带过来，在查询串（?ar=）或 hash 里都认，
+         解析后存进 __photoState.ar，建照片目标时按它横向换算坐标；
+         没有 ar 时 ar=1，按正方形摆放，跟原来一样。 */
+      window.__photoState = { has: false, status: 'none', data: null, message: null, ar: 1 };
       (function () {
         var state = window.__photoState;
         var MSG_CHECKSUM = '照片数据不对，打不开这张照片，请让对方重新生成链接';
-        var MSG_DECODE = '这张照片打不开，请让对方重新生成链接';
         function hashParam(name) {
           var h = (window.location.hash || '').replace(/^#/, '');
           if (!h) return null;
@@ -313,6 +610,37 @@
           }
           return null;
         }
+        function queryParam(name) {
+          try {
+            if (window.URLSearchParams) {
+              return new URLSearchParams(window.location.search).get(name);
+            }
+          } catch (e) { /* 落到下面的手动解析 */ }
+          var s = (window.location.search || '').replace(/^\?/, '');
+          var pairs = s.split('&');
+          for (var i = 0; i < pairs.length; i++) {
+            var eq = pairs[i].indexOf('=');
+            if (eq < 0) continue;
+            var key = pairs[i].slice(0, eq);
+            try { key = decodeURIComponent(key.replace(/\+/g, ' ')); } catch (e2) { /* 用原样比对 */ }
+            if (key === name) {
+              var v = pairs[i].slice(eq + 1);
+              try { return decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e3) { return v; }
+            }
+          }
+          return null;
+        }
+        function parseAr() {
+          var raw = queryParam('ar');
+          if (raw === null || raw === '') raw = hashParam('ar');
+          if (raw === null || raw === '') return 1;
+          var v = parseFloat(raw);
+          if (!isFinite(v) || v <= 0) return 1;
+          if (v < 0.2) v = 0.2;
+          if (v > 5) v = 5;
+          return v;
+        }
+        state.ar = parseAr();
         var pParam = hashParam('p');
         if (pParam === null || pParam === '') return;   // 无照片：普通树
         var hParam = hashParam('h');
@@ -334,21 +662,60 @@
           return bytes;
         }
         function decodePhoto(bytes) {
-          /* 布局：u32 随机数(4) | N(1)=32 | 调色板 3N | u16 点数 M | 点 bit 流
-             每点 x 7bit + y 7bit + 调色板序号 5bit = 19bit，LSB 优先连续打包
-             坐标：x 从左到右 0–99，y 从上到下 0–99（100×100 网格） */
-          if (bytes.length < 5) throw new Error('too short');
-          var n = bytes[4];
-          if (n !== 32) throw new Error('bad palette size');
-          var palOff = 5;
-          var cntOff = palOff + 3 * n;
-          if (bytes.length < cntOff + 2) throw new Error('no count');
-          var m = bytes[cntOff] | (bytes[cntOff + 1] << 8);
-          if (m < 1 || m > 10000) throw new Error('bad count');
-          var bitOff = cntOff + 2;
-          var need = Math.ceil(m * 19 / 8);
-          if (bytes.length < bitOff + need) throw new Error('truncated points');
-          var xs = new Uint8Array(m), ys = new Uint8Array(m);
+          /* v3 网格：[0]=0x03 | [1..4]=u32 随机数 | [5]=grid（48 或 32）
+             | [6]=palCount（16 或 32）| [7..]=raw DEFLATE 流。
+             解压体 = 调色板（palCount×3 字节）+ 打包序号（grid×grid 格，
+             每格 bits = palCount<=16 ? 4 : 5，LSB 优先，与 v2 同一位序）。
+             解压后体长度必须恰好等于 palCount*3 + ceil(grid*grid*bits/8)。 */
+          if (bytes[0] === 0x03) {
+            if (bytes.length < 7) throw new Error('bad length');
+            var grid3 = bytes[5];
+            var palCount3 = bytes[6];
+            if (grid3 !== 48 && grid3 !== 32) throw new Error('bad grid size');
+            if (palCount3 !== 16 && palCount3 !== 32) throw new Error('bad palette size');
+            if (typeof window.__inflateRaw !== 'function') throw new Error('no inflate');
+            var body3 = window.__inflateRaw(bytes.subarray(7));
+            var bits3 = palCount3 <= 16 ? 4 : 5;
+            var expectLen3 = palCount3 * 3 + Math.ceil(grid3 * grid3 * bits3 / 8);
+            if (body3.length !== expectLen3) throw new Error('bad body length');
+            var palOff3 = 0;
+            var bitOff3 = palCount3 * 3;
+            var m3 = grid3 * grid3;
+            var xs3 = new Float32Array(m3), ys3 = new Float32Array(m3);
+            var cols3 = new Float32Array(m3 * 3);
+            var bitPos3 = 0;
+            function readBits3(k) {
+              var v = 0;
+              for (var b = 0; b < k; b++) {
+                var byte = body3[bitOff3 + (bitPos3 >> 3)];
+                var bit = (byte >> (bitPos3 & 7)) & 1;
+                v |= bit << b;
+                bitPos3++;
+              }
+              return v;
+            }
+            for (var i3 = 0; i3 < m3; i3++) {
+              var idx3 = readBits3(bits3);
+              if (idx3 >= palCount3) throw new Error('index out of range');
+              var r3 = Math.floor(i3 / grid3), c3 = i3 % grid3;
+              xs3[i3] = (c3 + 0.5) * 100 / grid3;
+              ys3[i3] = (r3 + 0.5) * 100 / grid3;
+              cols3[i3 * 3] = body3[palOff3 + idx3 * 3] / 255;
+              cols3[i3 * 3 + 1] = body3[palOff3 + idx3 * 3 + 1] / 255;
+              cols3[i3 * 3 + 2] = body3[palOff3 + idx3 * 3 + 2] / 255;
+            }
+            return { count: m3, xs: xs3, ys: ys3, cols: cols3 };
+          }
+          /* v2 网格：48×48=2304 格，每格一个 5bit 调色板序号，LSB 优先连续打包
+             坐标：格子中心映射到 v1 同样的 0–100 照片平面，x 从左到右，y 从上到下 */
+          if (bytes.length !== 1543) throw new Error('bad length');
+          if (bytes[0] !== 0x02) throw new Error('bad version');
+          if (bytes[5] !== 48) throw new Error('bad grid size');
+          if (bytes[6] !== 32) throw new Error('bad palette size');
+          var palOff = 7;
+          var bitOff = 103;
+          var m = 2304;
+          var xs = new Float32Array(m), ys = new Float32Array(m);
           var cols = new Float32Array(m * 3);
           var bitPos = 0;
           function readBits(k) {
@@ -362,9 +729,11 @@
             return v;
           }
           for (var i = 0; i < m; i++) {
-            var x = readBits(7), y = readBits(7), idx = readBits(5);
-            if (x > 99 || y > 99 || idx >= n) throw new Error('point out of range');
-            xs[i] = x; ys[i] = y;
+            var idx = readBits(5);
+            if (idx >= 32) throw new Error('index out of range');
+            var r = Math.floor(i / 48), c = i % 48;
+            xs[i] = (c + 0.5) * 100 / 48;
+            ys[i] = (r + 0.5) * 100 / 48;
             cols[i * 3] = bytes[palOff + idx * 3] / 255;
             cols[i * 3 + 1] = bytes[palOff + idx * 3 + 1] / 255;
             cols[i * 3 + 2] = bytes[palOff + idx * 3 + 2] / 255;
@@ -375,7 +744,7 @@
         try {
           bytes = b64urlToBytes(pParam);
         } catch (e) {
-          settleError(MSG_DECODE);
+          settleError(MSG_CHECKSUM);
           return;
         }
         if (!window.crypto || !window.crypto.subtle || !window.crypto.subtle.digest) {
@@ -399,7 +768,7 @@
             state.status = 'ready';
             if (window.__photoSettledNotify) window.__photoSettledNotify();
           } catch (e2) {
-            settleError(MSG_DECODE);
+            settleError(MSG_CHECKSUM);
           }
         }, function () {
           settleError(MSG_CHECKSUM);
@@ -627,18 +996,32 @@
             if (d.ys[q] > maxY) maxY = d.ys[q];
           }
           var cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-          var cell = TREE_H / 100;             // 100 格 ↔ 树高
+          /* ar 横向换算：解码网格是 48×48 正方形，原始裁切宽÷高 = ar，
+             所以横向格距 = 纵向格距 × ar，长方形才不变形。
+             换算后整体再等比收进树高方框（长边贴树高），宽照片不会撑出画面。
+             ar 缺失/不合法时为 1，cellX = cellY，跟原来的正方形摆放完全一致。 */
+          var ar = 1;
+          if (ps && typeof ps.ar === 'number' && isFinite(ps.ar) && ps.ar > 0) ar = ps.ar;
+          if (ar < 0.2) ar = 0.2;
+          if (ar > 5) ar = 5;
+          var cellY = TREE_H / 100;            // 纵向：100 格 ↔ 树高
+          var cellX = cellY * ar;              // 横向：按 ar 拉伸/收窄
+          if (cellX * 100 > TREE_H) {
+            var fitScale = TREE_H / (cellX * 100);
+            cellX *= fitScale;
+            cellY *= fitScale;
+          }
           var centerY = (TREE_H - 1.3) / 2;    // 树干底 -1.3 到树冠顶 TREE_H 的中点
-          var glow = 2.0 * m / N;              // 多个粒子叠到同一点时把亮度摊平
+          var glow = 1.0;                      // 照片亮度：调色板原色直接用。旧公式 2.0*m/N 在 48×48 网格下固定算出 ≈0.46，整张照片只剩约 45% 亮度、颜色看不清，故去掉按粒子数的摊薄
           photoPos = new Float32Array(N * 3);
           photoColors = new Float32Array(N * 3);
           for (q = 0; q < N; q++) {
             var pi = q % m;
-            var jx = q >= m ? (Math.random() - 0.5) * cell * 0.9 : 0;
-            var jy = q >= m ? (Math.random() - 0.5) * cell * 0.9 : 0;
+            var jx = q >= m ? (Math.random() - 0.5) * cellX * 0.9 : 0;
+            var jy = q >= m ? (Math.random() - 0.5) * cellY * 0.9 : 0;
             setP(photoPos, q,
-              (d.xs[pi] - cx) * cell + jx,
-              centerY + (cy - d.ys[pi]) * cell + jy,   // y 翻转：照片顶部在上
+              (d.xs[pi] - cx) * cellX + jx,
+              centerY + (cy - d.ys[pi]) * cellY + jy,   // y 翻转：照片顶部在上
               (Math.random() - 0.5) * 0.3);
             photoColors[q * 3] = d.cols[pi * 3] * glow;
             photoColors[q * 3 + 1] = d.cols[pi * 3 + 1] * glow;
