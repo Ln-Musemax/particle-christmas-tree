@@ -181,6 +181,28 @@
       }
       #hideTextBtn svg { width: 19px; height: 19px; }
       body.hide-text #hideTextBtn { opacity: .45; }
+      #photoImg {
+        position: fixed;
+        left: 50%; top: 50%;
+        max-width: min(82vw, 560px);
+        max-height: 64vh;
+        width: auto; height: auto;
+        border-radius: 14px;
+        box-shadow: 0 18px 60px rgba(0,0,0,.55), 0 0 0 1px rgba(244,236,216,.18);
+        opacity: 0;
+        transform: translate(-50%, -50%) scale(.08);
+        transition: opacity 1.15s ease, transform 1.3s cubic-bezier(.22,.9,.28,1);
+        pointer-events: none;
+        z-index: 4;
+        object-fit: contain;
+        background: rgba(10,12,34,.35);
+      }
+      #photoImg.show {
+        opacity: 1;
+        transform: translate(-50%, -50%) scale(1);
+        pointer-events: auto;
+        cursor: pointer;
+      }
       .vignette {
         position: fixed; inset: 0;
         pointer-events: none;
@@ -212,6 +234,7 @@
     </div>
 
     <div class="vignette"></div>
+    <img id="photoImg" alt="照片" />
 
     <div class="greeting">
       <p class="to" id="gToLine" hidden>送给 · <span id="gTo"></span></p>
@@ -677,7 +700,8 @@
         }
         state.ar = parseAr();
         var pParam = hashParam('p');
-        if (pParam === null || pParam === '') return;   // 无照片：普通树
+        var iParam = hashParam('i');
+        if ((pParam === null || pParam === '') && (iParam === null || iParam === '')) return;   // 无照片：普通树
         var hParam = hashParam('h');
         state.has = true;
         state.status = 'pending';
@@ -695,6 +719,56 @@
           var bytes = new Uint8Array(bin.length);
           for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i) & 0xff;
           return bytes;
+        }
+        function verifyHash(bytes, ok) {
+          if (!window.crypto || !window.crypto.subtle || !window.crypto.subtle.digest) { settleError(MSG_CHECKSUM); return; }
+          window.crypto.subtle.digest('SHA-256', bytes).then(function (buf) {
+            var view = new Uint8Array(buf), hex = '';
+            for (var i = 0; i < view.length; i++) { var t = view[i].toString(16); hex += t.length === 1 ? '0' + t : t; }
+            var expect = (hParam || '').trim().toLowerCase();
+            if (!expect || hex.slice(0, 8) !== expect) { settleError(MSG_CHECKSUM); return; }
+            ok();
+          }, function () { settleError(MSG_CHECKSUM); });
+        }
+        function paletteToImageSrc(d, ar) {
+          var grid = Math.round(Math.sqrt(d.count));
+          var small = document.createElement('canvas'); small.width = grid; small.height = grid;
+          var sctx = small.getContext('2d'); var img = sctx.createImageData(grid, grid);
+          for (var i = 0; i < d.count; i++) {
+            img.data[i*4] = Math.round(d.cols[i*3]*255);
+            img.data[i*4+1] = Math.round(d.cols[i*3+1]*255);
+            img.data[i*4+2] = Math.round(d.cols[i*3+2]*255);
+            img.data[i*4+3] = 255;
+          }
+          sctx.putImageData(img, 0, 0);
+          var out = document.createElement('canvas');
+          if (ar >= 1) { out.width = 480; out.height = Math.max(1, Math.round(480/ar)); }
+          else { out.height = 480; out.width = Math.max(1, Math.round(480*ar)); }
+          var octx = out.getContext('2d'); octx.imageSmoothingEnabled = true;
+          octx.drawImage(small, 0, 0, out.width, out.height);
+          return out.toDataURL('image/png');
+        }
+        if (iParam) {
+          /* 原照片：#i 首字符 j=JPEG / w=WebP，后面是图片字节的 base64url */
+          try {
+            var fmt = iParam.charAt(0);
+            if (fmt !== 'j' && fmt !== 'w') throw new Error('bad format');
+            var imgBytes = b64urlToBytes(iParam.slice(1));
+            verifyHash(imgBytes, function () {
+              var b64 = iParam.slice(1).replace(/-/g, '+').replace(/_/g, '/');
+              while (b64.length % 4) b64 += '=';
+              var src = 'data:image/' + (fmt === 'w' ? 'webp' : 'jpeg') + ';base64,' + b64;
+              var probe = new Image();
+              probe.onload = function () {
+                state.imageSrc = src;
+                state.status = 'ready';
+                if (window.__photoSettledNotify) window.__photoSettledNotify();
+              };
+              probe.onerror = function () { settleError(MSG_CHECKSUM); };
+              probe.src = src;
+            });
+          } catch (e) { settleError(MSG_CHECKSUM); }
+          return;
         }
         function decodePhoto(bytes) {
           /* v3 网格：[0]=0x03 | [1..4]=u32 随机数 | [5]=grid（48 或 32）
@@ -800,6 +874,7 @@
           }
           try {
             state.data = decodePhoto(bytes);
+            state.imageSrc = paletteToImageSrc(state.data, state.ar);
             state.status = 'ready';
             if (window.__photoSettledNotify) window.__photoSettledNotify();
           } catch (e2) {
@@ -1025,8 +1100,8 @@
 
         /* ---------- 照片形态：目标位置/颜色（有 #p 且解码成功时才建） ---------- */
         var treeColors = new Float32Array(colors);   // 树色快照，morph 回树时用
-        var photoPos = null, photoColors = null;
-        var photoCell = 0.25;  // 照片马赛克方块边长（世界单位），buildPhotoTargets 里按格距填
+        var hasPhoto = false;
+        var photoImg = document.getElementById('photoImg');
         var displayMode = 'tree';        // 'tree' | 'photo'
         var photoPhase = null;           // null | 'scatter' | 'morph' | 'return'
         var photoBoost = 1, photoBoostTarget = 1;  // 照片形态点的放大倍数：树 1 倍，照片 1.9 倍
@@ -1036,63 +1111,15 @@
         var photoSnow = false;  // 照片出来后开始下雪，点照片消退时停
         var fadeStart = 0;
         function buildPhotoTargets() {
-          if (photoPos) return;
+          if (hasPhoto) return;
           var ps = window.__photoState;
-          if (!ps || ps.status !== 'ready' || !ps.data) return;
-          var d = ps.data, m = d.count;
-          var minX = 99, maxX = 0, minY = 99, maxY = 0, q;
-          for (q = 0; q < m; q++) {
-            if (d.xs[q] < minX) minX = d.xs[q];
-            if (d.xs[q] > maxX) maxX = d.xs[q];
-            if (d.ys[q] < minY) minY = d.ys[q];
-            if (d.ys[q] > maxY) maxY = d.ys[q];
-          }
-          var cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-          /* ar 横向换算：解码网格是 48×48 正方形，原始裁切宽÷高 = ar，
-             所以横向格距 = 纵向格距 × ar，长方形才不变形。
-             换算后长边放到 12（约等于树高），再按屏幕可见宽度钳制，宽照片不撑出屏。
-             ar 缺失/不合法时为 1，cellX = cellY，跟原来的正方形摆放完全一致。 */
-          var ar = 1;
-          if (ps && typeof ps.ar === 'number' && isFinite(ps.ar) && ps.ar > 0) ar = ps.ar;
-          if (ar < 0.2) ar = 0.2;
-          if (ar > 5) ar = 5;
-          /* 照片占满画面：长边 = 12（约等于树高）。旧算法把 48 格按 100 格算，
-             照片只有树高一半、宽照片只有约 1/4 高，在手机上只剩一小块，
-             点又稀，才看不出来。再按屏幕可见宽度钳制，宽照片不撑出屏。 */
-          var spanX = maxX - minX + 1, spanY = maxY - minY + 1;
-          var cell = 12 / Math.max(spanY, spanX * ar);
-          var cellX = cell * ar, cellY = cell;
-          var aspect = window.innerWidth / window.innerHeight;
-          var dist = aspect < 0.8 ? 22 : 17;
-          var halfW = dist * Math.tan(55 * Math.PI / 360) * aspect;
-          var maxW = halfW * 2 * 0.92;
-          if (spanX * cellX > maxW) {
-            var fitScale = maxW / (spanX * cellX);
-            cellX *= fitScale;
-            cellY *= fitScale;
-          }
-          /* 整张照片缩到七成：格子间距跟着变短，近看更像把手机拿远的效果 */
-          cellX *= 0.7;
-          cellY *= 0.7;
-          photoCell = Math.max(cellX, cellY);
-          var centerY = (TREE_H - 1.3) / 2;    // 树干底 -1.3 到树冠顶 TREE_H 的中点
-          var glow = 1.0;                      // 照片亮度：调色板原色直接用。旧公式 2.0*m/N 在 48×48 网格下固定算出 ≈0.46，整张照片只剩约 45% 亮度、颜色看不清，故去掉按粒子数的摊薄
-          photoPos = new Float32Array(N * 3);
-          photoColors = new Float32Array(N * 3);
-          for (q = 0; q < N; q++) {
-            var pi = q % m;
-            /* 压实但别太整齐：第一层方块严格落格保证没空隙，多出来的粒子带一点随机偏移 */
-            var jx = q >= m ? (Math.random() - 0.5) * cellX * 0.44 : 0;
-            var jy = q >= m ? (Math.random() - 0.5) * cellY * 0.44 : 0;
-            setP(photoPos, q,
-              (d.xs[pi] - cx) * cellX + jx,
-              centerY + (cy - d.ys[pi]) * cellY + jy,   // y 翻转：照片顶部在上
-              (Math.random() - 0.5) * 0.3);
-            photoColors[q * 3] = d.cols[pi * 3] * glow;
-            photoColors[q * 3 + 1] = d.cols[pi * 3 + 1] * glow;
-            photoColors[q * 3 + 2] = d.cols[pi * 3 + 2] * glow;
-          }
+          if (!ps || ps.status !== 'ready' || !ps.imageSrc) return;
+          photoImg.src = ps.imageSrc;
+          hasPhoto = true;
+          var hint = document.querySelector('.hint');
+          if (hint) hint.innerHTML = '点星星放音乐&ensp;·&ensp;点树看照片&ensp;·&ensp;拖动转着看';
         }
+        photoImg.addEventListener('click', function () { togglePhoto(); });
 
         var treeGeo = new THREE.BufferGeometry();
         treeGeo.setAttribute('position', new THREE.BufferAttribute(curPos, 3));
@@ -1387,7 +1414,7 @@
            像粒子汇聚出来的；照片出来后开始下雪。
            再点照片先慢慢消退，再重新聚成圣诞树 */
         function togglePhoto() {
-          if (!photoPos || photoPhase || anim) return;
+          if (!hasPhoto || photoPhase || anim) return;
           if (displayMode === 'tree') {
             photoPhase = 'contract';
             /* 照片要正对观众：把旋转目标对齐到最近的整圈，收缩期间慢慢转正 */
@@ -1406,6 +1433,7 @@
           } else {
             photoPhase = 'fadeout';
             fadeStart = performance.now();
+            photoImg.classList.remove('show');
             photoBrightTarget = 0;
             photoSnow = false;
           }
@@ -1524,7 +1552,7 @@
           if (dist < 8 && performance.now() - downT < 350) {
             if (hitStar(e.clientX, e.clientY)) {
               toggleMusic();   // 点中星星只管音乐，不触发散开/morph
-            } else if (photoPos) {
+            } else if (hasPhoto) {
               togglePhoto();   // 有照片：散开 → 变照片 / 变回树
             } else {
               startSequence();
@@ -1551,24 +1579,10 @@
                 if (anim.toC) { colors.set(anim.toC); treeGeo.attributes.color.needsUpdate = true; }
                 anim = null;
                 if (photoPhase === 'contract') {
-                  /* 粒子收缩消失到位 → 照片从中间一小团由小放大 */
+                  /* 粒子收缩消失到位 → 原照片从中间由小放大，开始下雪 */
                   photoPhase = 'expand';
-                  var centerY2 = (TREE_H - 1.3) / 2;
-                  for (var q2 = 0; q2 < N; q2++) {
-                    curPos[q2 * 3] = photoPos[q2 * 3] * 0.08;
-                    curPos[q2 * 3 + 1] = centerY2 + (photoPos[q2 * 3 + 1] - centerY2) * 0.08;
-                    curPos[q2 * 3 + 2] = photoPos[q2 * 3 + 2] * 0.08;
-                  }
-                  colors.set(photoColors);
-                  treeGeo.attributes.color.needsUpdate = true;
-                  photoBoostTarget = 1.9;
-                  photoBright = 0;
-                  photoBrightTarget = 0.72;
-                  startAnim(photoPos, 1300, photoColors);
-                } else if (photoPhase === 'expand') {
-                  photoPhase = null;
                   displayMode = 'photo';
-                  /* 照片出来了，开始下雪：雪花重置到高空落下来 */
+                  photoImg.classList.add('show');
                   photoSnow = true;
                   var bp0 = burstGeo.attributes.position.array;
                   for (var b0 = 0; b0 < BURST_N; b0++) {
@@ -1578,6 +1592,7 @@
                   }
                   burstGeo.attributes.position.needsUpdate = true;
                   burstSnow.visible = true;
+                  setTimeout(function () { if (photoPhase === 'expand') photoPhase = null; }, 1350);
                 } else if (photoPhase === 'return') {
                   photoPhase = null;
                   displayMode = 'tree';
