@@ -548,6 +548,16 @@
               </label>
             </div>
 
+            <div class="field">
+              <label class="switch-row" for="hideText">
+                <input type="checkbox" id="hideText" />
+                <span class="switch-text">
+                  <b>隐藏文字</b>
+                  <span>打开后，对方点开只看到画面，没有名字、祝福和提示文字</span>
+                </span>
+              </label>
+            </div>
+
             <div class="field" style="margin-bottom:0">
               <label class="title">给收礼人加张照片<span class="sub">可选</span></label>
               <div id="photoDrop">
@@ -937,12 +947,13 @@
     <script>
       (function () {
         var BASE = "https://ln-musemax.github.io/particle-christmas-tree/";
-        var DEFAULTS = { to: "", msg: "", from: "", anon: false };
+        var DEFAULTS = { to: "", msg: "", from: "", anon: false, hideText: false };
 
         var toEl = document.getElementById("to");
         var msgEl = document.getElementById("msg");
         var fromEl = document.getElementById("from");
         var anonEl = document.getElementById("anon");
+        var hideTextEl = document.getElementById("hideText");
         var linkOut = document.getElementById("linkOut");
         var openLink = document.getElementById("openLink");
         var copyBtn = document.getElementById("copyBtn");
@@ -991,6 +1002,7 @@
           } else if (from) {
             params.set("from", from);
           }
+          if (hideTextEl.checked) params.set("hide", "1");
           var qs = params.toString();
           return qs ? BASE + "?" + qs : BASE;
         }
@@ -1625,6 +1637,7 @@
           msgEl.addEventListener(ev, refresh);
           fromEl.addEventListener(ev, refresh);
           anonEl.addEventListener(ev, refresh);
+          hideTextEl.addEventListener(ev, refresh);
         });
 
         document.getElementById("resetBtn").addEventListener("click", function () {
@@ -1632,6 +1645,7 @@
           msgEl.value = DEFAULTS.msg;
           fromEl.value = DEFAULTS.from;
           anonEl.checked = DEFAULTS.anon;
+          hideTextEl.checked = DEFAULTS.hideText;
           clearPhotoData();
           photoInput.value = "";
           photoPreview.hidden = true;

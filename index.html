@@ -162,6 +162,25 @@
         opacity: 1;
         transform: translateX(-50%) translateY(0);
       }
+      .greeting, .hint { transition: opacity .45s ease; }
+      body.hide-text .greeting, body.hide-text .hint { opacity: 0; }
+      body.hide-text #musicState { opacity: 0 !important; }
+      #hideTextBtn {
+        position: fixed;
+        top: max(16px, env(safe-area-inset-top));
+        right: 16px;
+        z-index: 30;
+        width: 38px; height: 38px;
+        border-radius: 50%;
+        border: 1px solid rgba(244, 236, 216, 0.25);
+        background: rgba(10, 12, 34, 0.35);
+        color: rgba(244, 236, 216, 0.75);
+        display: flex; align-items: center; justify-content: center;
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+      }
+      #hideTextBtn svg { width: 19px; height: 19px; }
+      body.hide-text #hideTextBtn { opacity: .45; }
       .vignette {
         position: fixed; inset: 0;
         pointer-events: none;
@@ -204,6 +223,10 @@
     <p id="musicState" aria-live="polite">♪ 铃儿响叮当 · 播放中</p>
 
     <p class="hint">点星星放音乐&ensp;·&ensp;点树散开下雪&ensp;·&ensp;拖动转着看</p>
+
+    <button type="button" id="hideTextBtn" aria-label="隐藏文字，只留画面" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+    </button>
 
     <div id="err"></div>
 
@@ -266,6 +289,18 @@
           fromEl.hidden = false;
         }
         document.title = to ? '送给 ' + to + ' 的圣诞树' : '圣诞树';
+        /* 隐藏文字小设置：链接带 hide=1 时只留画面；右上角眼睛按钮可随时切换 */
+        var hideRaw = rawParam('hide');
+        var hideBtn = document.getElementById('hideTextBtn');
+        function setHideText(on) {
+          document.body.classList.toggle('hide-text', on);
+          if (hideBtn) hideBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        }
+        if (hideRaw !== null && hideRaw !== '0' && String(hideRaw).toLowerCase() !== 'false') setHideText(true);
+        if (hideBtn) hideBtn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          setHideText(!document.body.classList.contains('hide-text'));
+        });
       })();
     </script>
     <script>
