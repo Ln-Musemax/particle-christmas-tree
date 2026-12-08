@@ -1155,7 +1155,8 @@
           if (!crop) return null;
           var modeEl = document.querySelector('input[name="photoMode"]:checked');
           var shortMode = modeEl && modeEl.value === "short";
-          var budget = shortMode ? 2100 : 3600;
+          var totalLimit = shortMode ? 3000 : 5000;
+          var budget = Math.max(700, Math.floor((totalLimit - buildLink().length - 45) * 3 / 4));
           var candidates = shortMode
             ? [[256,.55],[224,.52],[192,.5],[160,.46],[144,.44],[128,.42],[112,.4]]
             : [[320,.62],[288,.58],[256,.58],[224,.55],[192,.52],[160,.5]];
